@@ -179,6 +179,33 @@ async function readingHistory(env: Env, url: URL) {
   return json({ dwelling, rows: rows.results });
 }
 
+async function validateImportedReadings(request: Request, env: Env) {
+  if (request.method !== "POST") return json({ error: "Método no permitido." }, { status: 405 });
+  const body = await request.json() as { rows?: Array<{ dwellingId?: number; date?: string; heating?: number; cooling?: number; water?: number }> };
+  const rows = body.rows ?? [];
+  const services = ["heating", "cooling", "water"] as const;
+  const results = await Promise.all(rows.map(async (row) => {
+    const dwellingId = number(row.dwellingId, "vivienda");
+    const date = text(row.date, "fecha");
+    const errors: string[] = [];
+    for (const service of services) {
+      const value = number(row[service], `lectura de ${service}`);
+      if (value < 0) { errors.push(`${serviceLabel(service)}: la lectura no puede ser negativa.`); continue; }
+      const previous = await env.DB.prepare(`SELECT r.value, rd.reading_date
+        FROM readings r JOIN reading_dates rd ON rd.id=r.reading_date_id
+        WHERE r.dwelling_id=? AND r.service=? AND rd.reading_date<?
+        ORDER BY rd.reading_date DESC LIMIT 1`).bind(dwellingId, service, date).first<{ value: number; reading_date: string }>();
+      if (previous && value <= previous.value) errors.push(`${serviceLabel(service)}: debe ser mayor que la lectura anterior (${previous.value}, ${previous.reading_date}).`);
+    }
+    return { errors };
+  }));
+  return json({ rows: results });
+}
+
+function serviceLabel(service: "heating" | "cooling" | "water") {
+  return service === "heating" ? "Calefacción" : service === "cooling" ? "Frío" : "Agua";
+}
+
 async function importedFixedCharges(request: Request, env: Env) {
   if (request.method !== "PUT") return json({ error: "Método no permitido." }, { status: 405 });
   const body = await request.json() as { rows?: Array<{ dwellingId?: number; date?: string; amount?: number }> };
@@ -210,6 +237,16 @@ async function invoices(request: Request, env: Env, path: string) {
     return json({ ok: true, id: result.meta.last_row_id }, { status: 201 });
   }
   const match = path.match(/^\/api\/invoices\/(\d+)$/);
+  if (request.method === "PUT" && match) {
+    const body = await request.json() as Record<string, unknown>;
+    const typeId = number(body.invoiceTypeId, "tipo de factura");
+    const type = await env.DB.prepare("SELECT id, slug FROM invoice_types WHERE id = ? AND active = 1").bind(typeId).first<{ id: number; slug: string }>();
+    if (!type) throw new Error("Tipo de factura no válido.");
+    const legacyType = ["electricity", "water"].includes(type.slug) ? type.slug : "other";
+    await env.DB.prepare(`UPDATE invoices SET invoice_type=?, invoice_type_id=?, invoice_date=?, amount=?, description=?, updated_at=CURRENT_TIMESTAMP WHERE id=?`)
+      .bind(legacyType, type.id, text(body.invoiceDate, "fecha"), number(body.amount, "importe"), typeof body.description === "string" ? body.description.trim() || null : null, Number(match[1])).run();
+    return json({ ok: true });
+  }
   if (request.method === "DELETE" && match) {
     await env.DB.prepare("DELETE FROM invoices WHERE id = ?").bind(Number(match[1])).run();
     return json({ ok: true });
@@ -723,6 +760,7 @@ async function api(request: Request, env: Env, url: URL) {
   if (!authorised(request, env)) return json({ error: "PIN incorrecto." }, { status: 401 });
   if (path === "/api/bootstrap" && request.method === "GET") return bootstrap(env);
   if (path === "/api/readings/history" && request.method === "GET") return readingHistory(env, url);
+  if (path === "/api/readings/import-validation") return validateImportedReadings(request, env);
   if (path === "/api/readings") return readings(request, env, url);
   if (path === "/api/imported-fixed-charges") return importedFixedCharges(request, env);
   if (path === "/api/invoices" || path.startsWith("/api/invoices/")) return invoices(request, env, path);
