@@ -195,7 +195,7 @@ async function validateImportedReadings(request: Request, env: Env) {
         FROM readings r JOIN reading_dates rd ON rd.id=r.reading_date_id
         WHERE r.dwelling_id=? AND r.service=? AND rd.reading_date<?
         ORDER BY rd.reading_date DESC LIMIT 1`).bind(dwellingId, service, date).first<{ value: number; reading_date: string }>();
-      if (previous && value <= previous.value) errors.push(`${serviceLabel(service)}: debe ser mayor que la lectura anterior (${previous.value}, ${previous.reading_date}).`);
+      if (previous && value < previous.value) errors.push(`${serviceLabel(service)}: debe ser mayor que la lectura anterior (${previous.value}, ${previous.reading_date}).`);
     }
     return { errors };
   }));
