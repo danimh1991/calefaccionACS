@@ -27,6 +27,7 @@ export type Summary = {
   period: Period;
   readingRange: { startDate: string; endDate: string };
   totals: { dwellings: number; invoices: number; heating: number; cooling: number; water: number };
+  invoiceBreakdown: Array<{ id: number; invoiceDate: string; amount: number; typeName: string; description: string | null }>;
   result: {
     days: number;
     waterM3: number;

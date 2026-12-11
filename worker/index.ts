@@ -724,11 +724,15 @@ async function summary(env: Env, id: number) {
   const negative = usage.filter((item) => item.heating < 0 || item.cooling < 0 || item.waterLitres < 0).map((item) => item.shortName);
   if (negative.length) return json({ error: "Hay consumos negativos; revisa los contadores.", negative }, { status: 422 });
 
-  const invoiceRow = await env.DB.prepare("SELECT COALESCE(SUM(amount), 0) AS total FROM invoices WHERE invoice_date > ? AND invoice_date <= ?")
-    .bind(period.start_date, period.end_date).first<{ total: number }>();
+  const invoiceRows = await env.DB.prepare(`SELECT i.id, i.invoice_date, i.amount, i.description,
+      COALESCE(t.name, CASE i.invoice_type WHEN 'electricity' THEN 'Luz' WHEN 'water' THEN 'Agua' ELSE 'Otros' END) AS type_name
+    FROM invoices i LEFT JOIN invoice_types t ON t.id=i.invoice_type_id
+    WHERE i.invoice_date > ? AND i.invoice_date <= ?
+    ORDER BY i.invoice_date, i.id`).bind(period.start_date, period.end_date)
+    .all<{ id: number; invoice_date: string; amount: number; description: string | null; type_name: string }>();
   const totals = {
     dwellings: usage.length,
-    invoices: Number(invoiceRow?.total ?? 0),
+    invoices: invoiceRows.results.reduce((sum, invoice) => sum + Number(invoice.amount), 0),
     heating: usage.reduce((sum, item) => sum + item.heating, 0),
     cooling: usage.reduce((sum, item) => sum + item.cooling, 0),
     water: usage.reduce((sum, item) => sum + item.waterLitres, 0),
@@ -752,6 +756,7 @@ async function summary(env: Env, id: number) {
     period,
     readingRange: { startDate: readingRange.start_date, endDate: readingRange.end_date },
     totals,
+    invoiceBreakdown: invoiceRows.results.map((invoice) => ({ id: invoice.id, invoiceDate: invoice.invoice_date, amount: Number(invoice.amount), typeName: invoice.type_name, description: invoice.description })),
     result,
     fixed,
     fixedCharge,
