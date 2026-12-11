@@ -1,4 +1,5 @@
 import { calculateDwelling, calculatePeriod, type DwellingUsage, type PeriodInputs } from "../shared/calculations";
+import { selectIncrementalReadingRange } from "../shared/readingRange";
 import { resolveRuleEnd } from "../shared/ranges";
 
 type Env = {
@@ -663,19 +664,25 @@ async function summary(env: Env, id: number) {
   const period = await env.DB.prepare("SELECT * FROM periods WHERE id = ?").bind(id).first<PeriodRow>();
   if (!period) return json({ error: "Periodo no encontrado." }, { status: 404 });
 
-  const readingRange = await env.DB.prepare(`
-    SELECT MIN(rd.reading_date) AS start_date, MAX(rd.reading_date) AS end_date
+  const readingDateRows = await env.DB.prepare(`
+    SELECT rd.reading_date
     FROM reading_dates rd
-    WHERE rd.reading_date BETWEEN ? AND ?
+    WHERE rd.reading_date <= ?
       AND EXISTS (
         SELECT 1 FROM readings r
         JOIN dwellings d ON d.id = r.dwelling_id
         WHERE r.reading_date_id = rd.id AND d.active = 1
       )
-  `).bind(period.start_date, period.end_date).first<{ start_date: string | null; end_date: string | null }>();
-  if (!readingRange?.start_date || !readingRange.end_date) {
+    ORDER BY rd.reading_date
+  `).bind(period.end_date).all<{ reading_date: string }>();
+  const selectedRange = selectIncrementalReadingRange(readingDateRows.results.map((row) => row.reading_date), period.start_date, period.end_date);
+  if (!selectedRange.endDate) {
     return json({ error: "No hay lecturas dentro de las fechas del periodo." }, { status: 422 });
   }
+  if (!selectedRange.startDate) {
+    return json({ error: "No hay una lectura anterior con la que calcular el consumo incremental." }, { status: 422 });
+  }
+  const readingRange = { start_date: selectedRange.startDate, end_date: selectedRange.endDate };
 
   const usageResult = await env.DB.prepare(`
     SELECT d.id AS dwelling_id, d.address, d.short_name,
@@ -736,7 +743,6 @@ async function summary(env: Env, id: number) {
   const result = calculatePeriod(inputs);
   const rows = usage.map((item) => calculateDwelling(item, inputs, result.calculatedThermalRate, result.days, importedFixedCharge?.byDwelling.get(item.dwellingId)));
   const warnings: string[] = [];
-  if (readingRange.start_date === readingRange.end_date) warnings.push("Solo hay una fecha de lectura dentro del periodo; los consumos se muestran a cero hasta que exista otra lectura.");
   if (missing.length) warnings.push(`Hay lecturas incompletas en ${missing.length} viviendas (${missing.join(", ")}); los consumos que no pueden calcularse se muestran a cero.`);
   const uncovered = fixed.breakdown.filter((item) => item.uncoveredDays > 0);
   if (uncovered.length) warnings.push(`Hay conceptos fijos sin regla durante parte del periodo: ${uncovered.map((item) => item.name).join(", ")}.`);
